@@ -1,48 +1,56 @@
 import { useEffect, useState } from "react";
 import HandBox from "./HandBox";
 import { toast } from "./toastManager";
+import {
+  Alias,
+  DEFAULT_SKY_SETTINGS,
+  SkySettings,
+} from "./spotlightEngine";
 
-export interface Alias {
-  key: string;
-  url: string;
-}
-
-export interface SkySettings {
-  clouds: boolean;
-  birds: boolean;
-  intensity: number; // 1 | 2 | 3
-  timeSky: boolean;
-  easterEggs: boolean;
-  showClock: boolean;
-  customHour: number | null; // null = use system clock
-  autoHideHud: boolean;
-  aliases: Alias[];
-}
-
-export const DEFAULT_SKY_SETTINGS: SkySettings = {
-  clouds: true,
-  birds: true,
-  intensity: 2,
-  timeSky: true,
-  easterEggs: true,
-  showClock: true,
-  customHour: null,
-  autoHideHud: true,
-  aliases: [
-    { key: "yt", url: "https://www.youtube.com" },
-    { key: "gh", url: "https://github.com" },
-    { key: "mail", url: "https://mail.google.com" },
-    { key: "cal", url: "https://calendar.google.com" },
-  ],
-};
+export type { Alias, SkySettings };
+export { DEFAULT_SKY_SETTINGS };
 
 const STORAGE_KEY = "sky_engine_settings";
+
+// Legacy v1.0 defaults that collided with built-in search commands
+const LEGACY_DEFAULT_ALIASES: Record<string, string> = {
+  yt: "https://www.youtube.com",
+  gh: "https://github.com",
+  mail: "https://mail.google.com",
+  cal: "https://calendar.google.com",
+};
+
+function sanitizeAliases(raw: unknown): Alias[] {
+  if (!Array.isArray(raw)) return DEFAULT_SKY_SETTINGS.aliases;
+  const seen = new Set<string>();
+  const cleaned: Alias[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const key = String((item as Alias).key ?? "").trim().toLowerCase();
+    const url = String((item as Alias).url ?? "").trim();
+    if (!key || !url) continue;
+    if (LEGACY_DEFAULT_ALIASES[key] === url) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push({ key, url });
+  }
+  return cleaned;
+}
 
 export function loadSettings(): SkySettings {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
-      return { ...DEFAULT_SKY_SETTINGS, ...JSON.parse(saved) };
+      const parsed = JSON.parse(saved);
+      const merged: SkySettings = {
+        ...DEFAULT_SKY_SETTINGS,
+        ...parsed,
+        aliases: sanitizeAliases(parsed?.aliases),
+      };
+      if (![1, 2, 3].includes(merged.intensity)) {
+        merged.intensity = DEFAULT_SKY_SETTINGS.intensity;
+      }
+      return merged;
     }
   } catch {
     // Ignore corrupt storage
@@ -120,17 +128,29 @@ export default function AppearancePanel({
   };
 
   const addAlias = () => {
-    const key = newAliasKey.trim().toLowerCase();
-    let url = newAliasUrl.trim();
-    if (!key || !url) return;
+    const key = newAliasKey.trim().toLowerCase().replace(/\s+/g, "");
+    let rawUrl = newAliasUrl.trim();
+    if (!key || !rawUrl) return;
 
-    // Auto-add https:// if missing
-    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+    if (!/^[a-z]+:\/\//i.test(rawUrl)) rawUrl = "https://" + rawUrl;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        toast("Alias URL must use http:// or https://");
+        return;
+      }
+      if (!parsed.hostname) {
+        toast("Enter a valid URL");
+        return;
+      }
+    } catch {
+      toast("Enter a valid URL");
+      return;
+    }
 
     // Replace if same key exists
-    const aliases = [...(form.aliases || []).filter((a) => a.key !== key), { key, url }];
+    const aliases = [...(form.aliases || []).filter((a) => a.key !== key), { key, url: rawUrl }];
     update("aliases", aliases);
-    saveSettings({ ...form, aliases });
     setNewAliasKey("");
     setNewAliasUrl("");
     toast(`Alias "${key}" saved`);
@@ -139,7 +159,6 @@ export default function AppearancePanel({
   const removeAlias = (key: string) => {
     const aliases = (form.aliases || []).filter((a) => a.key !== key);
     update("aliases", aliases);
-    saveSettings({ ...form, aliases });
   };
 
   const handleSave = () => {
@@ -244,7 +263,7 @@ export default function AppearancePanel({
           ))}
         </div>
 
-        {/* Manual Time-of-Day Slider (great for testing wallpapers) */}
+        {/* Manual Time-of-Day Slider */}
         <div className="slider-section">
           <label className="check-label" style={{ marginBottom: "12px" }}>
             <input
@@ -279,7 +298,7 @@ export default function AppearancePanel({
         <div className="slider-section">
           <span className="field-label">Spotlight Aliases</span>
           <p className="settings-subtitle" style={{ marginBottom: "10px" }}>
-            Type an alias in the search bar to open its URL.
+            Type an alias in the search bar to open its URL (use %s for search queries).
           </p>
 
           {(form.aliases || []).length > 0 && (

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Sky from "./Sky";
 import Toast from "./Toast";
 import AppearancePanel, {
@@ -9,16 +9,49 @@ import AppearancePanel, {
 import Spotlight from "./Spotlight";
 import { toast } from "./toastManager";
 
+const KONAMI = [
+  "ArrowUp",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowLeft",
+  "ArrowRight",
+  "b",
+  "a",
+];
+
 export default function App() {
   const [settings, setSettings] = useState<SkySettings>(() => loadSettings());
   const [openSettings, setOpenSettings] = useState(false);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
-  const [spotlightInitChar, setSpotlightInitChar] = useState("");
   const [time, setTime] = useState(new Date());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [touchActive, setTouchActive] = useState(false);
 
   const touchTimerRef = useRef<number | null>(null);
+  const spotlightOpenRef = useRef(false);
+  const pendingCharsRef = useRef("");
+  const konamiIdxRef = useRef(0);
+
+  const consumePendingChars = useCallback(() => {
+    const chars = pendingCharsRef.current;
+    pendingCharsRef.current = "";
+    return chars;
+  }, []);
+
+  const openSpotlightWith = useCallback((initialText = "") => {
+    pendingCharsRef.current = initialText;
+    spotlightOpenRef.current = true;
+    setSpotlightOpen(true);
+  }, []);
+
+  const closeSpotlight = useCallback(() => {
+    pendingCharsRef.current = "";
+    spotlightOpenRef.current = false;
+    setSpotlightOpen(false);
+  }, []);
 
   // Keep live clock updated
   useEffect(() => {
@@ -33,7 +66,7 @@ export default function App() {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
       if (active && !wasFullscreen) {
-        toast("Fullscreen Wallpaper Mode");
+        toast("Fullscreen Mode");
       } else if (!active && wasFullscreen) {
         toast("Exited Fullscreen");
       }
@@ -48,31 +81,6 @@ export default function App() {
     return () => {
       if (touchTimerRef.current) clearTimeout(touchTimerRef.current);
     };
-  }, []);
-
-  // Listen for Electron Live Wallpaper system tray & global hotkeys
-  useEffect(() => {
-    const api = window.electronWallpaper;
-    if (!api) return;
-
-    api.onOpenSettings(() => {
-      setSpotlightOpen(false);
-      setOpenSettings(true);
-    });
-
-    api.onToggleClock(() => {
-      setSettings((prev) => {
-        const next = { ...prev, showClock: !prev.showClock };
-        saveSettings(next);
-        return next;
-      });
-    });
-
-    api.onOpenSpotlight(() => {
-      setOpenSettings(false);
-      setSpotlightInitChar("");
-      setSpotlightOpen(true);
-    });
   }, []);
 
   const toggleFullscreen = () => {
@@ -98,12 +106,16 @@ export default function App() {
     saveSettings(newSettings);
   };
 
-  // Keyboard shortcut & typing listener for Spotlight & Easter eggs
+  // Keyboard shortcut, fast-typing Spotlight launcher & Easter eggs
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Don't trigger if already typing in an input, textarea, or dialog
+      if (e.isComposing) return;
+
+      // Don't hijack typing inside inputs, dialogs, or Spotlight
       if (
-        (e.target as HTMLElement)?.closest?.("input, textarea, select, [role=dialog], .spotlight-container")
+        (e.target as HTMLElement)?.closest?.(
+          "input, textarea, select, [role=dialog], .spotlight-container"
+        )
       ) {
         return;
       }
@@ -111,8 +123,9 @@ export default function App() {
       // Ctrl+K or Cmd+K opens Spotlight empty
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
-        setSpotlightInitChar("");
-        setSpotlightOpen(true);
+        if (!openSettings) {
+          openSpotlightWith("");
+        }
         return;
       }
 
@@ -121,19 +134,47 @@ export default function App() {
         return;
       }
 
-      // Slash opens Spotlight empty
-      if (e.key === "/") {
+      if (openSettings) return;
+
+      // Track Konami sequence when Spotlight is closed (arrows first, then b, a)
+      if (!spotlightOpenRef.current && settings.easterEggs) {
+        const expected = KONAMI[konamiIdxRef.current];
+        const keyNorm = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+        if (keyNorm === expected) {
+          konamiIdxRef.current++;
+          if (konamiIdxRef.current === KONAMI.length) {
+            konamiIdxRef.current = 0;
+            window.dispatchEvent(new Event("archive:meteors"));
+            toast("Meteor shower unlocked.");
+            return;
+          }
+          // Consume 'b' right after the 8 arrow keys instead of opening Spotlight
+          if (konamiIdxRef.current > 8) {
+            e.preventDefault();
+            return;
+          }
+          return;
+        } else {
+          konamiIdxRef.current = keyNorm === KONAMI[0] ? 1 : 0;
+        }
+      }
+
+      // Slash opens Spotlight in command mode
+      if (e.key === "/" && !spotlightOpenRef.current) {
         e.preventDefault();
-        setSpotlightInitChar("");
-        setSpotlightOpen(true);
+        openSpotlightWith("/");
         return;
       }
 
-      // Any printable single character opens Spotlight with that character pre-filled
-      if (!spotlightOpen && !openSettings && e.key.length === 1) {
+      // Any printable single character opens Spotlight (or appends if opening in flight)
+      if (e.key.length === 1) {
         e.preventDefault();
-        setSpotlightInitChar(e.key === " " ? "" : e.key);
-        setSpotlightOpen(true);
+        if (!spotlightOpenRef.current) {
+          openSpotlightWith(e.key === " " ? "" : e.key);
+        } else {
+          pendingCharsRef.current += e.key;
+          window.dispatchEvent(new Event("sky:spotlight-sync"));
+        }
       }
     };
 
@@ -141,7 +182,7 @@ export default function App() {
       if (!settings.easterEggs) return;
       if (
         (e.target as HTMLElement)?.closest?.(
-          "button, input, textarea, select, [role=dialog], .settings-card, .sky-hud, .spotlight-container"
+          "button, input, textarea, select, [role=dialog], .settings-card, .sky-hud, .spotlight-container, .sun-art, .moon-art, .cloud.special"
         )
       ) {
         return;
@@ -157,7 +198,7 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("dblclick", onDblClick);
     };
-  }, [settings, spotlightOpen, openSettings]);
+  }, [settings.easterEggs, openSettings, openSpotlightWith]);
 
   // Clock formatters
   const hours = time.getHours();
@@ -193,9 +234,9 @@ export default function App() {
       >
         <button
           className="hud-btn"
-          onClick={() => {
-            setSpotlightInitChar("");
-            setSpotlightOpen(true);
+          onClick={(e) => {
+            e.currentTarget.blur();
+            openSpotlightWith("");
           }}
           title="Command Search (Press any key or Ctrl+K)"
           aria-label="Open Command Search"
@@ -208,9 +249,12 @@ export default function App() {
 
         <button
           className="hud-btn"
-          onClick={toggleFullscreen}
-          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Wallpaper Mode"}
-          aria-label={isFullscreen ? "Exit Fullscreen" : "Fullscreen Wallpaper Mode"}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            toggleFullscreen();
+          }}
+          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen Mode"}
+          aria-label={isFullscreen ? "Exit Fullscreen" : "Fullscreen Mode"}
         >
           {isFullscreen ? (
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
@@ -225,7 +269,10 @@ export default function App() {
 
         <button
           className="hud-btn"
-          onClick={() => setOpenSettings(true)}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setOpenSettings(true);
+          }}
           title="Sky & Appearance Settings"
           aria-label="Open Appearance Settings"
         >
@@ -254,16 +301,12 @@ export default function App() {
         <Spotlight
           settings={settings}
           onChange={handleSettingsChange}
-          onClose={() => {
-            setSpotlightOpen(false);
-            setSpotlightInitChar("");
-          }}
+          onClose={closeSpotlight}
           onOpenAppearance={() => {
-            setSpotlightOpen(false);
-            setSpotlightInitChar("");
+            closeSpotlight();
             setOpenSettings(true);
           }}
-          initialChar={spotlightInitChar}
+          consumePendingChars={consumePendingChars}
         />
       )}
 

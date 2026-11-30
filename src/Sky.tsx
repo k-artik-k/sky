@@ -51,14 +51,13 @@ interface CloudSpec {
   dur: number;
   phase: number;
   rev?: boolean;
-  special?: boolean;
 }
 
 const CLOUDS: CloudSpec[] = [
   { v: 0, top: 6, w: 420, layer: 0, dur: 260, phase: 0.1 },
   { v: 3, top: 30, w: 560, layer: 1, dur: 200, phase: 0.3 },
   { v: 1, top: 70, w: 700, layer: 2, dur: 150, phase: 0.4 },
-  { v: 2, top: 44, w: 600, layer: 2, dur: 130, phase: 0.75, special: true },
+  { v: 2, top: 44, w: 600, layer: 2, dur: 130, phase: 0.75 },
   { v: 4, top: 50, w: 460, layer: 1, dur: 220, phase: 0.65, rev: true },
   { v: 2, top: 18, w: 300, layer: 0, dur: 300, phase: 0.55 },
   { v: 1, top: 36, w: 360, layer: 0, dur: 280, phase: 0.85, rev: true },
@@ -73,17 +72,27 @@ const CLOUDS: CloudSpec[] = [
 const CLOUD_COUNT = [0, 6, 9, 13];
 const SPEED = [0, 0.6, 1, 1.5];
 
+function pickRandomCloud(count: number, exclude = -1): number {
+  if (count <= 0) return -1;
+  if (count === 1) return 0;
+  let next = Math.floor(Math.random() * count);
+  if (next === exclude) {
+    next = (next + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  }
+  return next;
+}
+
 function CloudSvg({ v }: { v: number }) {
   const puffs = SHAPES[v % SHAPES.length];
 
   return (
     <svg viewBox="0 0 400 200" aria-hidden="true">
-      <g filter="url(#fluff)">
+      <g className="cloud-hit" filter="url(#fluff)">
         {puffs.map(([x, y, r], i) => (
           <circle key={i} cx={x} cy={y} r={r} fill="url(#cloudFill)" />
         ))}
       </g>
-      <g filter="url(#soft)" opacity=".7">
+      <g className="cloud-hit" filter="url(#soft)" opacity=".7">
         <ellipse cx="200" cy="170" rx="150" ry="22" fill="var(--c-bot)" />
         {puffs.slice(0, 4).map(([x, y, r], i) => (
           <circle
@@ -300,6 +309,23 @@ export default function Sky({
   const count = clouds ? CLOUD_COUNT[intensity] ?? 6 : 0;
   const list = CLOUDS.slice(0, count);
 
+  const cloudPhases = useMemo(() => {
+    const shift = Math.random();
+    return CLOUDS.map((c) => (c.phase + shift + rand(-0.06, 0.06) + 1) % 1);
+  }, []);
+
+  const [specialIndex, setSpecialIndex] = useState(() => pickRandomCloud(count));
+
+  useEffect(() => {
+    if (count <= 0) {
+      setSpecialIndex(-1);
+    } else {
+      setSpecialIndex((prev) =>
+        prev < 0 || prev >= count ? pickRandomCloud(count) : prev
+      );
+    }
+  }, [count]);
+
   const displayedHour = () => {
     if (hour !== undefined && hour !== null) return hour;
     return timeSky ? currentHour() : 11.5;
@@ -327,12 +353,14 @@ export default function Sky({
         sun.current.style.transform =
           `translate(${s.sun.x}vw, ${s.sun.y}vh)`;
         sun.current.style.opacity = String(s.sun.opacity);
+        sun.current.classList.toggle("visible", s.sun.opacity >= 0.5);
       }
 
       if (moon.current) {
         moon.current.style.transform =
           `translate(${s.moon.x}vw, ${s.moon.y}vh)`;
         moon.current.style.opacity = String(s.moon.opacity);
+        moon.current.classList.toggle("visible", s.moon.opacity >= 0.5);
       }
     };
 
@@ -433,12 +461,13 @@ export default function Sky({
 
       const cw = Math.min(spec.w, vw * 0.8);
       const travel = vw + cw;
+      const phase = cloudPhases[index] ?? spec.phase;
 
       el.style.setProperty("--cw", `${cw}px`);
 
       if (reduce) {
         el.style.transform =
-          `translate3d(${spec.phase * travel}px,0,0)`;
+          `translate3d(${phase * travel}px,0,0)`;
         return;
       }
 
@@ -456,7 +485,7 @@ export default function Sky({
       );
 
       a.currentTime =
-        spec.phase * (a.effect!.getTiming().duration as number);
+        phase * (a.effect!.getTiming().duration as number);
 
       const base = SPEED[intensity] * rand(0.8, 1.25);
       a.playbackRate = base;
@@ -711,6 +740,7 @@ export default function Sky({
     if (!easterEggs) return;
 
     const host = fx.current!;
+    host.querySelectorAll(".rainbow").forEach((el) => el.remove());
 
     const r = document.createElement("div");
     r.className = "rainbow";
@@ -745,13 +775,14 @@ export default function Sky({
       { duration: 7000 }
     ).onfinish = () => r.remove();
 
+    setSpecialIndex((prev) => pickRandomCloud(count, prev));
     toast("You found the rainbow cloud.");
   };
 
   // ---- render ----------------------------------------------------------
 
   return (
-    <div className="sky" ref={root} aria-hidden="true">
+    <div className={`sky${easterEggs ? " eggs-on" : ""}`} ref={root} aria-hidden="true">
       <svg
         className="sky-defs"
         width="0"
@@ -887,24 +918,25 @@ export default function Sky({
             layers.current[layer] = el;
           }}
         >
-          {list.map(
-            (c, i) =>
-              c.layer === layer && (
-                <div
-                  key={i}
-                  data-cloud-index={i}
-                  className={`cloud${c.special ? " special" : ""}`}
-                  style={{
-                    top: `${c.top}%`,
-                  }}
-                  onClick={c.special ? rainbow : undefined}
-                >
-                  <div className="cloud-bob">
-                    <CloudSvg v={c.v} />
-                  </div>
+          {list.map((c, i) => {
+            if (c.layer !== layer) return null;
+            const isSpecial = easterEggs && i === specialIndex;
+            return (
+              <div
+                key={i}
+                data-cloud-index={i}
+                className={`cloud${isSpecial ? " special" : ""}`}
+                style={{
+                  top: `${c.top}%`,
+                }}
+                onClick={isSpecial ? rainbow : undefined}
+              >
+                <div className="cloud-bob">
+                  <CloudSvg v={c.v} />
                 </div>
-              )
-          )}
+              </div>
+            );
+          })}
         </div>
       ))}
 
